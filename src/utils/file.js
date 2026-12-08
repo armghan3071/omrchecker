@@ -4,10 +4,28 @@
  */
 import logger from '../logger.js';
 
-// Global VFS State
+// Global VFS State. `files` is a Map subclass so that clearing it also drops
+// any half-written CSV rows (P4.6).
+const csvBuffers = new Map(); // Path -> string[] of pending rows
+
+class VfsFileMap extends Map {
+    clear() {
+        super.clear();
+        csvBuffers.clear();
+    }
+}
+
 export const VFS = {
     dirs: new Set(),
-    files: new Map() // Path -> Content
+    files: new VfsFileMap(), // Path -> Content
+    csvBuffers,
+
+    /** Full text of a file, including rows still buffered by appendToCsv. */
+    readText(path) {
+        const pending = this.csvBuffers.get(path);
+        if (!pending) return this.files.get(path);
+        return (this.files.get(path) || '') + pending.join('');
+    }
 };
 
 export function load_json(path) {
@@ -88,7 +106,7 @@ export function setup_outputs_for_template(paths, template) {
     for (const [key, fileName] of Object.entries(ns.filesMap)) {
         ns.files_obj[key] = fileName;
         
-        if (!VFS.files.has(fileName)) {
+        if (!VFS.files.has(fileName) && !VFS.csvBuffers.has(fileName)) {
             logger.info(`Created new file: '${fileName}'`);
             // Write Header
             appendToCsv(fileName, ns.sheetCols);
@@ -101,13 +119,36 @@ export function setup_outputs_for_template(paths, template) {
 }
 
 // Helper to mimic pandas.to_csv(mode='a', quoting=QUOTE_NONNUMERIC)
-export function appendToCsv(filePath, row) {
-    // Quote non-numbers
-    const line = row.map(val => {
-        if (typeof val === 'string') return `"${val}"`;
-        return val;
-    }).join(",") + "\n";
 
-    const prev = VFS.files.get(filePath) || "";
-    VFS.files.set(filePath, prev + line);
+/** P4.6: RFC-4180 cell escaping (embedded quotes are doubled). */
+export function formatCsvCell(val) {
+    if (val === null || val === undefined) return '""';
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+    const escaped = String(val).replace(/"/g, '""');
+    return `"${escaped}"`;
+}
+
+/**
+ * P4.6: append one row in O(1). Rows accumulate in a per-file array and are
+ * joined once by flushAllCsvs(), instead of re-copying the whole growing
+ * string for every sheet (which was O(N^2) over a batch).
+ */
+export function appendToCsv(filePath, row) {
+    const line = row.map(formatCsvCell).join(",") + "\n";
+
+    let buf = VFS.csvBuffers.get(filePath);
+    if (!buf) {
+        const existing = VFS.files.get(filePath);
+        buf = existing ? [existing] : [];
+        VFS.csvBuffers.set(filePath, buf);
+    }
+    buf.push(line);
+}
+
+/** Materialize every buffered CSV into VFS.files (call at the end of a run). */
+export function flushAllCsvs() {
+    for (const [filePath, buf] of VFS.csvBuffers.entries()) {
+        VFS.files.set(filePath, buf.join(''));
+    }
+    VFS.csvBuffers.clear();
 }

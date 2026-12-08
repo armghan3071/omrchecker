@@ -9,17 +9,44 @@ import { createDotMap } from '../defaults/config.js';
 
 import { FIELD_LABEL_NUMBER_REGEX } from '../constants.js';
 // Regex Constants
-const FIELD_STRING_REGEX_GROUPS = /([^\.\d]+)(\d+)\.{2,3}(\d+)/;
+// No backslash escapes on purpose: [0-9]/[.] keep the literal unambiguous.
+const FIELD_STRING_REGEX_GROUPS = /([^0-9.]+)([0-9]+)[.]{2,3}([0-9]+)/;
 
-// Deep Merge helper
+const POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainObject(value) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
+
+/**
+ * P6.2: merge `source` over a copy of `target` without mutating either input.
+ * Arrays are replaced (never index-merged), nested objects merge recursively,
+ * and prototype-pollution keys are dropped.
+ */
 function deepMerge(target, source) {
+    const out = isPlainObject(target) ? { ...target } : {};
+    if (!isPlainObject(source)) return out;
+
     for (const key of Object.keys(source)) {
-        if (source[key] instanceof Object && key in target) {
-            Object.assign(source[key], deepMerge(target[key], source[key]));
+        if (POLLUTION_KEYS.has(key)) continue;
+
+        const sourceValue = source[key];
+        const targetValue = out[key];
+
+        if (isPlainObject(sourceValue) && isPlainObject(targetValue)) {
+            out[key] = deepMerge(targetValue, sourceValue);
+        } else if (Array.isArray(sourceValue)) {
+            out[key] = sourceValue.slice();
+        } else if (isPlainObject(sourceValue)) {
+            out[key] = deepMerge({}, sourceValue);
+        } else if (sourceValue !== undefined) {
+            out[key] = sourceValue;
         }
     }
-    Object.assign(target || {}, source);
-    return target;
+
+    return out;
 }
 
 export function get_concatenated_response(omr_response, template) {
@@ -40,14 +67,64 @@ export function get_concatenated_response(omr_response, template) {
 
 export function open_config_with_defaults(path) {
     const userConfig = load_json(path);
-    const merged = deepMerge(structuredClone(CONFIG_DEFAULTS), userConfig);
+    // P6.2: deepMerge is immutable, so the defaults are safe to pass directly.
+    const merged = deepMerge(CONFIG_DEFAULTS, userConfig);
     validate_config_json(merged, path);
     return createDotMap(merged, false);
 }
 
+/**
+ * P6.6: older templates were handed straight to `Template`, which walked
+ * `Object.entries(fieldBlocks)`. That accepted a *list* of blocks (named by
+ * `name`/`blockName`, or by position) and the snake_case `field_blocks` key.
+ * The new validator only accepts a named object, so normalise those shapes
+ * instead of rejecting templates that used to grade correctly.
+ */
+const FIELD_BLOCKS_ALIASES = ['field_blocks', 'fieldblocks'];
+
+function isBlockConfig(value) {
+    return isPlainObject(value)
+        && Array.isArray(value.origin)
+        && (Array.isArray(value.fieldLabels) || Array.isArray(value.bubbleValues));
+}
+
+function normalize_template_shapes(template) {
+    if (!isPlainObject(template)) return template;
+    const out = { ...template };
+
+    if (out.fieldBlocks === undefined) {
+        for (const alias of FIELD_BLOCKS_ALIASES) {
+            if (out[alias] !== undefined) {
+                out.fieldBlocks = out[alias];
+                delete out[alias];
+                break;
+            }
+        }
+    }
+
+    const blocks = out.fieldBlocks;
+    if (Array.isArray(blocks)) {
+        out.fieldBlocks = {};
+        blocks.forEach((block, index) => {
+            const declared = isPlainObject(block) ? (block.name || block.blockName) : null;
+            const name = typeof declared === 'string' && declared.trim()
+                ? declared.trim()
+                : `Block${index + 1}`;
+            out.fieldBlocks[name] = block;
+        });
+    } else if (isBlockConfig(blocks)) {
+        // A lone block object (no block name level) used to be accepted as-is.
+        out.fieldBlocks = { Block1: blocks };
+    }
+
+    return out;
+}
+
 export function open_template_with_defaults(path) {
-    const userTemplate = load_json(path);
-    const merged = deepMerge(structuredClone(TEMPLATE_DEFAULTS), userTemplate);
+    const userTemplate = normalize_template_shapes(load_json(path));
+    // P6.2: arrays (customLabels values, outputColumns, fieldLabels) are
+    // replaced wholesale; merging them by index used to duplicate labels.
+    const merged = deepMerge(TEMPLATE_DEFAULTS, userTemplate);
     validate_template_json(merged, path);
     return merged;
 }
@@ -112,10 +189,42 @@ export function custom_sort_output_columns(fieldLabel) {
     return fieldLabel;
 }
 
+/**
+ * P6.2: "12", "-1/3", "0" and "2/4" are scores. A zero denominator, an
+ * empty string (Number('') === 0!) or trailing garbage (parseFloat('4abc')
+ * === 4) is a configuration error, not a silently `NaN`/Infinity score.
+ */
 export function parse_float_or_fraction(result) {
-    if (typeof result === 'string' && result.includes('/')) {
-        const [n, d] = result.split('/');
-        return parseFloat(n) / parseFloat(d);
+    if (typeof result === 'number') {
+        if (!Number.isFinite(result)) {
+            throw new Error(`Invalid numeric marking value: '${result}'.`);
+        }
+        return result;
     }
-    return parseFloat(result);
+
+    if (typeof result === 'string') {
+        const trimmed = result.trim();
+
+        if (trimmed.includes('/')) {
+            const parts = trimmed.split('/');
+            if (parts.length !== 2) {
+                throw new Error(`Malformed fraction '${result}'.`);
+            }
+            const numerator = Number(parts[0]);
+            const denominator = Number(parts[1]);
+            if (parts[0].trim() === '' || parts[1].trim() === ''
+                || !Number.isFinite(numerator) || !Number.isFinite(denominator)) {
+                throw new Error(`Malformed fraction '${result}'.`);
+            }
+            if (denominator === 0) {
+                throw new Error(`Invalid fraction '${result}': denominator must not be zero.`);
+            }
+            return numerator / denominator;
+        }
+
+        const value = Number(trimmed);
+        if (trimmed !== '' && Number.isFinite(value)) return value;
+    }
+
+    throw new Error(`Invalid float or fraction value: '${result}'.`);
 }

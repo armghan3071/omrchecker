@@ -40,7 +40,10 @@ document.getElementById('scanBtn').addEventListener('click', async () => {
 
 #### `new OMRChecker(config = {})`
 - **config** `(Object)`: Optional configuration object.
-    - `cv`: If you are using Open CV in your existing project
+    - `cv` / `cvUrl` `(String)`: URL of the OpenCV.js loader. OpenCV is loaded dynamically inside the worker; defaults to the jsDelivr build, so nothing has to be served from your own origin.
+    - `cvEsmUrl` `(String)`: optional ES module twin of `cvUrl` (used by the module worker when available).
+    - `wasmUrl` `(String)`: optional URL of a split OpenCV `.wasm` binary; when set it is streamed with `WebAssembly.instantiateStreaming` instead of the loader's embedded copy.
+    - `workerUrl` `(String)`: optional override for the worker script location.
     - `includeOutputImages:`: True if you want to include markedImage during grading section
 
 #### `async process(files, template, marker, setLayout)`

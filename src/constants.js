@@ -3,7 +3,8 @@
  */
 import { createDotMap } from './defaults/config.js'; // Reusing the helper from step 1
 
-export const FIELD_LABEL_NUMBER_REGEX = /([^\d]+)(\d*)/;
+// Matches the numeric suffix of a label: 'q2' -> ['q', '2'], 'sec1_q10' -> ['sec1_q', '10']
+export const FIELD_LABEL_NUMBER_REGEX = /^(.*?)(\d+)$/;
 
 export const ERROR_CODES = createDotMap({
     MULTI_BUBBLE_WARN: 1,

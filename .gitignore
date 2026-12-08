@@ -1,5 +1,10 @@
 # Ignore build output
 dist/
+dist-pwa/
+
+# Optional self-hosted OpenCV build (scripts/extract-opencv-wasm.mjs); the app
+# itself loads OpenCV dynamically, so these never need to be in the repo.
+public/opencv/
 
 # Ignore dependencies
 node_modules/

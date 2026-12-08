@@ -100,7 +100,12 @@ export const TEMPLATE_SCHEMA = {
                                         "marker_rescale_steps": {"type": "number"},
                                         "max_matching_variation": {"type": "number"},
                                         "min_matching_threshold": {"type": "number"},
-                                        "relativePath": {"type": "string"},
+                                        "relativePath": {
+                                            "oneOf": [
+                                                {"type": "string"},
+                                                {"type": "array", "items": {"type": "string"}, "minItems": 1}
+                                            ]
+                                        },
                                         "sheetToMarkerWidthRatio": {"type": "number"},
                                     },
                                     "required": ["relativePath"],

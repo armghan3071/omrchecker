@@ -28,6 +28,8 @@ export const CONFIG_DEFAULTS = {
         display_width: 1640,
         processing_height: 820,
         processing_width: 666,
+        // Longest-side cap for photo decoding (keeps 12-48MP sheets at 2-4MP)
+        max_decode_dimension: 2400,
     },
     threshold_params: {
         GAMMA_LOW: 0.7,
@@ -36,6 +38,13 @@ export const CONFIG_DEFAULTS = {
         CONFIDENT_SURPLUS: 5,
         JUMP_DELTA: 30,
         PAGE_TYPE_FOR_THRESHOLD: "white",
+        // P3.1: flat-field illumination normalization (shadow/glare invariance)
+        illumination_normalization: true,
+        clahe_clip_limit: 0, // >0 adds a mild post-flat-field CLAHE (e.g. 1.5)
+        // P3.2: row-relative contrast guard + calibrated confidence
+        MIN_LOCAL_CONTRAST: 18,
+        CONFIDENCE_SCALE: 45.0,
+        CONFIDENCE_LOW: 0.35,
     },
     alignment_params: {
         // Note: 'auto_align' enables automatic template alignment

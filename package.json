@@ -14,7 +14,9 @@
     "access": "public"
   },
   "files": [
-    "dist"
+    "dist",
+    "src/capture",
+    "src/schemas"
   ],
   "main": "./dist/omr-checker.umd.cjs",
   "module": "./dist/omr-checker.js",
@@ -24,18 +26,28 @@
       "require": "./dist/omr-checker.umd.cjs"
     },
     "./app": "./dist/omr-checker.js",
-    "./app.js": "./dist/omr-checker.js"
+    "./app.js": "./dist/omr-checker.js",
+    "./capture": "./src/capture/cameraController.js",
+    "./capture/quality": "./src/capture/qualityGates.js",
+    "./schemas": "./src/schemas/index.js",
+    "./dist/*": "./dist/*"
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "build:pwa": "vite build --mode pwa",
+    "opencv:extract": "node scripts/extract-opencv-wasm.mjs",
+    "test": "node tests/phase1.smoke.mjs && node tests/phase2.smoke.mjs && node tests/phase3.smoke.mjs && node tests/phase4.smoke.mjs && node tests/phase5.smoke.mjs && node tests/phase6.smoke.mjs",
+    "test:cv": "node tests/phase1.cv.mjs && node tests/phase2.cv.mjs && node tests/phase3.cv.mjs && node tests/phase4.cv.mjs && node tests/phase5.cv.mjs && node tests/phase6.cv.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "devDependencies": {
+    "@techstark/opencv-js": "^5.0.0-release.1",
     "vite": "^7.3.1",
+    "vite-plugin-pwa": "^2.0.0",
     "vite-plugin-webworker-service": "^1.1.0"
   }
 }

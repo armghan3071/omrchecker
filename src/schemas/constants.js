@@ -10,11 +10,13 @@ export const ARRAY_OF_STRINGS = {
     "items": {"type": "string"},
 };
 
+// P6.3: backslashes used to be doubled (a JS string literal escaping a
+// regex), so the schema pattern matched literal backslashes, not digits.
 export const FIELD_STRING_TYPE = {
     "type": "string",
-    "pattern": "^([^\\.]+|[^\\.\\d]+\\d+\\.{2,3}\\d+)$",
+    "pattern": "^([^.]+|[^.0-9]+[0-9]+[.]{2,3}[0-9]+)$",
 };
 
-// Converted to string for RegExp constructor use if needed, 
-// matching Python r"..." raw string behavior.
-export const FIELD_STRING_REGEX_GROUPS = "([^\\.\\d]+)(\d+)\\.{2,3}(\d+)";
+// Kept as a string for JSON-schema consumers. Character classes avoid
+// backslash escaping entirely (the old literal doubled every backslash).
+export const FIELD_STRING_REGEX_GROUPS = "([^.0-9]+)([0-9]+)[.]{2,3}([0-9]+)";

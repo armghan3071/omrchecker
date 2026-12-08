@@ -17,6 +17,7 @@ export const CONFIG_SCHEMA = {
                 "display_width": {"type": "integer"},
                 "processing_height": {"type": "integer"},
                 "processing_width": {"type": "integer"},
+                "max_decode_dimension": {"type": "integer", "minimum": 0, "maximum": 8192},
             },
         },
         "threshold_params": {
@@ -28,6 +29,11 @@ export const CONFIG_SCHEMA = {
                 "MIN_JUMP": {"type": "integer", "minimum": 10, "maximum": 100},
                 "CONFIDENT_SURPLUS": {"type": "integer", "minimum": 0, "maximum": 20},
                 "JUMP_DELTA": {"type": "integer", "minimum": 10, "maximum": 100},
+                "illumination_normalization": {"type": "boolean"},
+                "clahe_clip_limit": {"type": "number", "minimum": 0, "maximum": 10},
+                "MIN_LOCAL_CONTRAST": {"type": "number", "minimum": 0, "maximum": 100},
+                "CONFIDENCE_SCALE": {"type": "number", "minimum": 1, "maximum": 255},
+                "CONFIDENCE_LOW": {"type": "number", "minimum": 0, "maximum": 1},
                 "PAGE_TYPE_FOR_THRESHOLD": {
                     "enum": ["white", "black"],
                     "type": "string",

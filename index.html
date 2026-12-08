@@ -2,48 +2,218 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OMR Checker (Browser Edition)</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="theme-color" content="#0b3d91">
+    <title>OMR Checker</title>
     <style>
-        body { font-family: system-ui, sans-serif; padding: 2rem; line-height: 1.5; }
-        .control-group { margin-bottom: 1rem; padding: 1rem; border: 1px solid #ccc; border-radius: 4px; }
-        label { display: block; margin-bottom: 0.5rem; }
-        button { padding: 0.5rem 1rem; background: #007bff; color: white; border: none; cursor: pointer; }
-        button:disabled { background: #ccc; }
-        #logs { white-space: pre-wrap; background: #f4f4f4; padding: 1rem; margin-top: 1rem; max-height: 300px; overflow-y: auto; }
+        :root {
+            --bg: #f4f6fb;
+            --card: #ffffff;
+            --ink: #16202e;
+            --muted: #5d6b7f;
+            --line: #d7deea;
+            --brand: #0b5ed7;
+            --brand-ink: #ffffff;
+            --ok: #12805c;
+            --warn: #b26a00;
+            --err: #b42318;
+            --radius: 14px;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+                     max(24px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+        }
+
+        main { max-width: 760px; margin: 0 auto; }
+
+        header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+        h1 { font-size: 1.35rem; margin: 0; letter-spacing: -0.01em; }
+
+        #status {
+            font-size: 0.78rem; font-weight: 600; padding: 6px 10px; border-radius: 999px;
+            background: #e7edf9; color: var(--muted); white-space: nowrap;
+        }
+        #status.ok { background: #dff5ec; color: var(--ok); }
+        #status.err { background: #fde8e6; color: var(--err); }
+
+        .card {
+            background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+            padding: 14px; margin-bottom: 14px;
+        }
+
+        h2 { font-size: 0.95rem; margin: 0 0 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+
+        .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+        .row + .row { margin-top: 10px; }
+
+        button {
+            font: inherit; font-weight: 600; min-height: 44px; padding: 0 14px;
+            border-radius: 10px; border: 1px solid var(--line); background: #fff; color: var(--ink);
+            cursor: pointer;
+        }
+        button.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+        button.danger { background: #fff; border-color: #f0b8b3; color: var(--err); }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        label.file-input { display: block; font-size: 0.9rem; color: var(--muted); margin-bottom: 4px; }
+        input[type="file"] { width: 100%; padding: 10px; border: 1px dashed var(--line); border-radius: 10px; background: #fbfcff; }
+
+        .viewfinder {
+            position: relative; width: 100%; margin: 0 auto 10px; border-radius: var(--radius);
+            overflow: hidden; background: #0d1117; display: none;
+        }
+        .viewfinder.on { display: block; }
+        .viewfinder video { display: block; width: 100%; height: auto; }
+
+        #guide { position: absolute; display: none; box-shadow: 0 0 0 9999px rgba(8, 12, 20, 0.35); }
+        #guide.on { display: block; }
+        #guide .corner { position: absolute; width: 26px; height: 26px; border: 3px solid #7dd3fc; }
+        #guide .tl { top: -2px; left: -2px; border-right: 0; border-bottom: 0; }
+        #guide .tr { top: -2px; right: -2px; border-left: 0; border-bottom: 0; }
+        #guide .bl { bottom: -2px; left: -2px; border-right: 0; border-top: 0; }
+        #guide .br { bottom: -2px; right: -2px; border-left: 0; border-top: 0; }
+
+        #hint {
+            position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 8px 10px;
+            border-radius: 10px; background: rgba(8, 12, 20, 0.72); color: #fff;
+            font-size: 0.85rem; text-align: center;
+        }
+        #hint:empty { display: none; }
+        #hint.good { background: rgba(18, 128, 92, 0.85); }
+
+        .thumbs { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0 6px; }
+        .thumbs figure { margin: 0; flex: 0 0 auto; position: relative; }
+        .thumbs img { width: 84px; height: 112px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+        .thumbs figcaption { font-size: 0.7rem; color: var(--muted); text-align: center; }
+
+        progress { width: 100%; height: 10px; }
+
+        .pill { font-size: 0.75rem; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: #eef2f8; color: var(--muted); }
+        .pill.high { background: #dff5ec; color: var(--ok); }
+        .pill.review { background: #fdf0d8; color: var(--warn); }
+        .pill.bad { background: #fde8e6; color: var(--err); }
+
+        #results { display: grid; gap: 10px; }
+        .result { border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: #fff; }
+        .result img { width: 100%; max-width: 320px; border-radius: 8px; display: block; margin-top: 8px; }
+        .result pre { font-size: 0.75rem; overflow: auto; max-height: 160px; background: #f7f9fd; padding: 8px; border-radius: 8px; }
+
+        #logs { white-space: pre-wrap; font: 0.78rem/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+                background: #0d1117; color: #c9d6e8; padding: 10px; border-radius: 10px; max-height: 220px; overflow: auto; }
+
+        .hidden { display: none !important; }
+        .muted { color: var(--muted); font-size: 0.85rem; }
     </style>
 </head>
 <body>
+<main>
+    <header>
+        <h1>OMR Checker</h1>
+        <span id="status">OpenCV loading…</span>
+    </header>
 
-    <h1>OMRChecker</h1>
+    <section class="card">
+        <h2>1 · Capture sheets</h2>
 
-    <div class="control-group">
-        <label for="inputDir"><strong>Input Directory (Select Files):</strong></label>
-        <input type="file" id="inputDir" multiple webkitdirectory>
-        <small>Select a folder containing images.</small>
-    </div>
+        <div class="viewfinder" id="viewfinder">
+            <video id="cameraVideo" playsinline muted autoplay></video>
+            <div id="guide">
+                <span class="corner tl"></span><span class="corner tr"></span>
+                <span class="corner bl"></span><span class="corner br"></span>
+            </div>
+            <div id="hint"></div>
+        </div>
 
-    <div class="control-group">
-        <strong>Options:</strong>
-        
-        <label>
-            <input type="checkbox" id="debug" checked> Enable Debug Mode
-        </label>
+        <div class="row">
+            <button id="startCamera" class="primary">Start camera</button>
+            <button id="captureBtn" disabled>Capture</button>
+            <button id="torchBtn" class="hidden">Torch off</button>
+            <label class="row" style="gap:6px; font-size:0.85rem;">
+                <input type="checkbox" id="autoShutter"> Auto-shutter
+            </label>
+            <button id="stopCamera" class="hidden">Stop</button>
+        </div>
 
-        <label>
-            <input type="checkbox" id="autoAlign"> Auto Align (Experimental)
-        </label>
+        <div class="row">
+            <div style="flex:1 1 240px;">
+                <label class="file-input" for="cameraInput">Phone camera (single shot)</label>
+                <input type="file" id="cameraInput" accept="image/jpeg,image/png,image/webp" capture="environment">
+            </div>
+            <div style="flex:1 1 240px;">
+                <label class="file-input" for="filesInput">Photo gallery (multiple)</label>
+                <input type="file" id="filesInput" accept="image/jpeg,image/png,image/webp" multiple>
+            </div>
+        </div>
 
-        <label>
-            <input type="checkbox" id="setLayout"> Set Layout Mode
-        </label>
-    </div>
+        <div class="row" id="folderRow">
+            <div style="flex:1 1 100%;">
+                <label class="file-input" for="folderInput">Desktop folder (optional)</label>
+                <input type="file" id="folderInput" webkitdirectory multiple>
+            </div>
+        </div>
 
-    <button id="runBtn">Run OMR Checker</button>
+        <div class="thumbs" id="thumbs"></div>
+        <p class="muted" id="photoCount">No photos selected yet.</p>
+        <div class="row">
+            <button id="clearPhotos">Clear photos</button>
+        </div>
+    </section>
 
-    <h3>Console Output:</h3>
-    <div id="logs"></div>
+    <section class="card">
+        <h2>2 · Template &amp; scoring</h2>
+        <div class="row">
+            <button id="useSample">Use sample template</button>
+            <span class="muted" id="templateName">No template loaded</span>
+        </div>
+        <div class="row">
+            <div style="flex:1 1 240px;">
+                <label class="file-input" for="templateInput">template.json</label>
+                <input type="file" id="templateInput" accept="application/json,.json">
+            </div>
+            <div style="flex:1 1 240px;">
+                <label class="file-input" for="markerInput">Marker image (if the template needs one)</label>
+                <input type="file" id="markerInput" accept="image/*">
+            </div>
+        </div>
+        <div class="row">
+            <div style="flex:1 1 100%;">
+                <label class="file-input" for="evaluationInput">evaluation.json (optional, enables scoring)</label>
+                <input type="file" id="evaluationInput" accept="application/json,.json">
+            </div>
+        </div>
+        <div class="row muted">
+            <label class="row" style="gap:6px;"><input type="checkbox" id="autoAlign"> Auto-align</label>
+            <label class="row" style="gap:6px;"><input type="checkbox" id="setLayout"> Layout preview mode</label>
+        </div>
+    </section>
 
-    <script type="module" src="./app.mjs"></script>
+    <section class="card">
+        <h2>3 · Grade</h2>
+        <div class="row">
+            <button id="runBtn" class="primary">Run OMR Checker</button>
+            <button id="abortBtn" class="danger" disabled>Abort batch</button>
+        </div>
+        <div class="row"><progress id="progress" value="0" max="1"></progress></div>
+        <p class="muted" id="progressText">Idle.</p>
+        <div id="results"></div>
+        <div class="row" id="downloads"></div>
+    </section>
+
+    <section class="card">
+        <h2>Log</h2>
+        <div id="logs"></div>
+    </section>
+</main>
+
+<script type="module" src="./src/ui/demo.js"></script>
 </body>
 </html>

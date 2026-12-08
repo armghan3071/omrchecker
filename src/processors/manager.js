@@ -9,6 +9,9 @@ export class Processor {
         this.tuning_config = imageInstanceOps ? imageInstanceOps.tuning_config : {};
         this.description = "UNKNOWN";
     }
+
+    /** P6.5: processors that own WASM Mats override this. */
+    dispose() {}
 }
 
 // Base ImagePreprocessor Class
@@ -21,7 +24,7 @@ export class ImagePreprocessor extends Processor {
         throw new Error("NotImplementedError: apply_filter must be overridden");
     }
 
-    static exclude_files() {
+    exclude_files() {
         return [];
     }
 }

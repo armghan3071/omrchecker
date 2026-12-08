@@ -5,6 +5,10 @@ import { ARRAY_OF_STRINGS, DEFAULT_SECTION_KEY, FIELD_STRING_TYPE } from './cons
 
 const marking_score_regex = "-?(\\d+)(/(\\d+))?";
 
+// P3.6: how a question with several correct options is scrored when the
+// student marks more than one bubble.
+export const MULTI_MARK_POLICIES = ["exact", "any_of", "all_required", "partial_weighted"];
+
 const marking_score = {
     "oneOf": [
         {"type": "string", "pattern": marking_score_regex},
@@ -29,10 +33,11 @@ export const EVALUATION_SCHEMA = {
     "title": "Evaluation Schema",
     "description": "OMRChecker evaluation schema i.e. the marking scheme",
     "type": "object",
-    "additionalProperties": true,
+    // P6.3: root-level keyword (it used to be `true` here while a bogus
+    // `properties.additionalProperties: false` sat inside `properties`).
+    "additionalProperties": false,
     "required": ["source_type", "options", "marking_schemes"],
     "properties": {
-        "additionalProperties": false,
         "source_type": {"type": "string", "enum": ["csv", "custom"]},
         "options": {"type": "object"},
         "marking_schemes": {
@@ -80,6 +85,7 @@ export const EVALUATION_SCHEMA = {
                             "answer_key_csv_path": {"type": "string"},
                             "answer_key_image_path": {"type": "string"},
                             "questions_in_order": ARRAY_OF_STRINGS,
+                            "multi_mark_policy": { "enum": MULTI_MARK_POLICIES },
                         },
                     }
                 }
@@ -111,7 +117,6 @@ export const EVALUATION_SCHEMA = {
                                                     "type": "array",
                                                     "items": {
                                                         "type": "array",
-                                                        "items": false,
                                                         "minItems": 2,
                                                         "maxItems": 2,
                                                         "prefixItems": [
@@ -126,7 +131,8 @@ export const EVALUATION_SCHEMA = {
                                 ]
                             },
                             "questions_in_order": ARRAY_OF_STRINGS,
-                        },
+                            "multi_mark_policy": { "enum": MULTI_MARK_POLICIES },
+                        }
                     }
                 }
             },

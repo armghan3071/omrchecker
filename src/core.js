@@ -38,8 +38,20 @@ export class ImageInstanceOps {
 
             // P2.2: never shrink the sheet below the template page size, and
             // preserve aspect ratio instead of forcing 666x820 onto every photo.
-            const { boxW, boxH } = ImageUtils.compute_processing_box(config, template);
+            // When a geometric cropper (CropOnMarkers / CropPage) runs first,
+            // template.page_dimensions describes the POST-CROP interior region,
+            // NOT the full uncropped sheet—so keep the decoded sheet resolution
+            // (already capped at max_decode_dimension) until cropping finishes.
+            let { boxW, boxH } = ImageUtils.compute_processing_box(config, template);
             const src = inOmr.size();
+            const hasCropper = Array.isArray(template?.pre_processors) && template.pre_processors.some(
+                (pp) => pp?.constructor?.NAME === 'CropOnMarkers' || pp?.constructor?.NAME === 'CropPage'
+            );
+            if (hasCropper) {
+                const maxDec = config?.dimensions?.max_decode_dimension || ImageUtils.DEFAULT_MAX_DECODE_DIMENSION;
+                boxW = Math.max(boxW, Math.min(src.width, maxDec));
+                boxH = Math.max(boxH, Math.min(src.height, maxDec));
+            }
             const fit = ImageUtils.fit_dimensions(src.width, src.height, boxW, boxH);
             this.processing_dimensions = { width: fit.width, height: fit.height };
 

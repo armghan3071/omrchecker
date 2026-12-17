@@ -702,6 +702,32 @@ export function createTemplateEditor(rootContainer, {
     async function loadTemplateObject(rawObj, label = 'template.json') {
         try {
             const next = importTemplateJson(rawObj);
+            // Preserve working CropOnMarkers range/threshold defaults (and any
+            // already-measured detectedRatio on the loaded sheet) so importing an
+            // older template with [20, 100] / 0.2 doesn't degrade marker matching.
+            const cm = next.preProcessors.find((p) => p.name === 'CropOnMarkers');
+            if (cm) {
+                const r = Array.isArray(cm.options.marker_rescale_range)
+                    ? cm.options.marker_rescale_range
+                    : [20, 140];
+                cm.options.marker_rescale_range = [Math.min(20, Number(r[0] ?? 20)), Math.max(140, Number(r[1] ?? 140))];
+                if (cm.options.min_matching_threshold === undefined || Number(cm.options.min_matching_threshold) < 0.3) {
+                    cm.options.min_matching_threshold = 0.3;
+                }
+                if (detectedMarkers?.found && detectedMarkers.detectedRatio) {
+                    cm.options.sheetToMarkerWidthRatio = detectedMarkers.detectedRatio;
+                }
+            } else if (markerFile) {
+                next.preProcessors.push({
+                    id: nextEditorId('pp'),
+                    name: 'CropOnMarkers',
+                    options: {
+                        ...PREPROCESSOR_SPECS.CropOnMarkers.defaultOptions(),
+                        relativePath: markerFile.name || 'omr_marker.jpg',
+                        ...(detectedMarkers?.detectedRatio ? { sheetToMarkerWidthRatio: detectedMarkers.detectedRatio } : {}),
+                    },
+                });
+            }
             history.push(next);
             selectedIds = new Set();
             viewport.fitPage(next.pageDimensions[0], next.pageDimensions[1]);

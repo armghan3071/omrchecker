@@ -226,32 +226,19 @@ export class CropOnMarkers extends ImagePreprocessor {
                 new cv.Rect(0, midh, midw, h1 - midh), new cv.Rect(midw, midh, w1 - midw, h1 - midh)
             ];
 
-            const cornerRects = [0, 1, 2, 3].map((k) => {
-                const c = this.cornerRect(k, w1, h1);
-                return new cv.Rect(c.x, c.y, c.w, c.h);
-            });
-
             let quarterLog = "Matching: ";
             const centres = [];
 
             for (let k = 0; k < 4; k++) {
-                let rect = cornerRects[k];
-                let region = scope.track(imageErodedSub.roi(rect));
-                let res = scope.track(new cv.Mat());
+                // Search the full quadrant (0..50%) at the chosen optimalMarker scale
+                // (only 4 matchTemplate calls total) so sheets with a tall top header
+                // (>42% page height) never lock onto a low-score header false match.
+                const rect = quadRects[k];
+                const region = scope.track(imageErodedSub.roi(rect));
+                const res = scope.track(new cv.Mat());
 
                 cv.matchTemplate(region, optimalMarker, res, cv.TM_CCOEFF_NORMED);
-                let minMax = cv.minMaxLoc(res);
-
-                if (minMax.maxVal < this.minMatchingThreshold) {
-                    // Zoomed-out photo: the marker sits outside the corner box.
-                    scope.release(region);
-                    scope.release(res);
-                    rect = quadRects[k];
-                    region = scope.track(imageErodedSub.roi(rect));
-                    res = scope.track(new cv.Mat());
-                    cv.matchTemplate(region, optimalMarker, res, cv.TM_CCOEFF_NORMED);
-                    minMax = cv.minMaxLoc(res);
-                }
+                const minMax = cv.minMaxLoc(res);
 
                 const maxT = minMax.maxVal;
                 const maxLoc = minMax.maxLoc;
@@ -367,32 +354,18 @@ export class CropOnMarkers extends ImagePreprocessor {
                 new cv.Rect(0, 0, midw, midh), new cv.Rect(midw, 0, w1 - midw, midh),
                 new cv.Rect(0, midh, midw, h1 - midh), new cv.Rect(midw, midh, w1 - midw, h1 - midh)
             ];
-            const cornerRects = [0, 1, 2, 3].map((k) => {
-                const c = this.cornerRect(k, w1, h1);
-                return new cv.Rect(c.x, c.y, c.w, c.h);
-            });
             const labels = ['TL', 'TR', 'BL', 'BR'];
             const corners = [];
             const centres = [];
             let allMatched = true;
 
             for (let k = 0; k < 4; k++) {
-                let rect = cornerRects[k];
-                let region = scope.track(imageErodedSub.roi(rect));
-                let res = scope.track(new cv.Mat());
+                const rect = quadRects[k];
+                const region = scope.track(imageErodedSub.roi(rect));
+                const res = scope.track(new cv.Mat());
 
                 cv.matchTemplate(region, optimalMarker, res, cv.TM_CCOEFF_NORMED);
-                let minMax = cv.minMaxLoc(res);
-
-                if (minMax.maxVal < this.minMatchingThreshold) {
-                    scope.release(region);
-                    scope.release(res);
-                    rect = quadRects[k];
-                    region = scope.track(imageErodedSub.roi(rect));
-                    res = scope.track(new cv.Mat());
-                    cv.matchTemplate(region, optimalMarker, res, cv.TM_CCOEFF_NORMED);
-                    minMax = cv.minMaxLoc(res);
-                }
+                const minMax = cv.minMaxLoc(res);
 
                 const maxT = minMax.maxVal;
                 const maxLoc = minMax.maxLoc;
@@ -567,7 +540,7 @@ export class CropOnMarkers extends ImagePreprocessor {
             const minS = this.markerRescaleRange[0] / 100.0;
             const maxS = this.markerRescaleRange[1] / 100.0;
 
-            const c = this.cornerRect(corner, imageErodedSub.cols, imageErodedSub.rows);
+            const c = this.cornerRect(corner, imageErodedSub.cols, imageErodedSub.rows, 0.5);
             const region = scope.track(imageErodedSub.roi(new cv.Rect(c.x, c.y, c.w, c.h)));
 
             let bestScale = null;

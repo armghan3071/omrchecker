@@ -333,10 +333,16 @@ async function runDetectMarkers(data) {
                 throw new Error('Could not decode sheet image for marker detection.');
             }
 
-            const { boxW, boxH } = ImageUtils.compute_processing_box(
+            // Match apply_preprocessors when CropOnMarkers is active: keep the
+            // full decoded sheet resolution (capped at max_decode_dimension)
+            // rather than shrinking an uncropped sheet into post-crop pageDimensions.
+            const maxDec = tuningConfig.dimensions.max_decode_dimension || ImageUtils.DEFAULT_MAX_DECODE_DIMENSION;
+            const { boxW: baseW, boxH: baseH } = ImageUtils.compute_processing_box(
                 tuningConfig,
                 payload?.pageDimensions ? { page_dimensions: payload.pageDimensions } : null
             );
+            const boxW = Math.max(baseW, Math.min(rawImg.cols, maxDec));
+            const boxH = Math.max(baseH, Math.min(rawImg.rows, maxDec));
             const fit = ImageUtils.fit_dimensions(rawImg.cols, rawImg.rows, boxW, boxH);
             const workImg = scope.track(ImageUtils.resize_util(rawImg, fit.width, fit.height));
             const gray = workImg.channels() === 1 ? workImg : scope.track(ImageUtils.to_gray(workImg));

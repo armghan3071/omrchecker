@@ -352,11 +352,16 @@ function syncCropOnMarkersUi(template) {
     }
     const opts = { ...DEFAULT_CROP_ON_MARKERS_OPTIONS, ...(pp?.options || {}) };
     if (els.cmRatio) els.cmRatio.value = String(opts.sheetToMarkerWidthRatio ?? 17);
-    if (els.cmMinThr) els.cmMinThr.value = String(opts.min_matching_threshold ?? 0.3);
+    // Keep parity with Template Creator's working defaults (0.3 threshold and
+    // [20, 140] rescale range) when importing older templates that capped max at 100.
+    const safeMinThr = Math.max(DEFAULT_CROP_ON_MARKERS_OPTIONS.min_matching_threshold, Number(opts.min_matching_threshold ?? 0.3));
+    if (els.cmMinThr) els.cmMinThr.value = String(safeMinThr);
     if (els.cmMaxVar) els.cmMaxVar.value = String(opts.max_matching_variation ?? 0.41);
     const range = Array.isArray(opts.marker_rescale_range) ? opts.marker_rescale_range : [20, 140];
-    if (els.cmRangeMin) els.cmRangeMin.value = String(range[0] ?? 20);
-    if (els.cmRangeMax) els.cmRangeMax.value = String(range[1] ?? 140);
+    const safeRangeMin = Math.min(DEFAULT_CROP_ON_MARKERS_OPTIONS.marker_rescale_range[0], Number(range[0] ?? 20));
+    const safeRangeMax = Math.max(DEFAULT_CROP_ON_MARKERS_OPTIONS.marker_rescale_range[1], Number(range[1] ?? 140));
+    if (els.cmRangeMin) els.cmRangeMin.value = String(safeRangeMin);
+    if (els.cmRangeMax) els.cmRangeMax.value = String(safeRangeMax);
     if (els.cmSteps) els.cmSteps.value = String(opts.marker_rescale_steps ?? 10);
     if (els.cmErode) els.cmErode.checked = opts.apply_erode_subtract !== false;
 }

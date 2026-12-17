@@ -1,6 +1,10 @@
 import { process_dir } from './entry.js';
 import { VFS } from './utils/file.js';
 import { ImageUtils } from './utils/image.js';
+import { MatScope } from './utils/matScope.js';
+import { CONFIG_DEFAULTS } from './defaults/config.js';
+import { createDefaultCropOnMarkers } from './defaults/template.js';
+import { CropOnMarkers } from './processors/CropOnMarkers.js';
 import { createCvRuntime } from './cvLoader.js';
 import logger from './logger.js';
 
@@ -182,9 +186,20 @@ async function runJob(data) {
             VFS.files.set(`inputs/${rel}`, await fetchIfNeeded(payload.answerKeyImage));
         }
 
-        // Inject Marker at the path declared by the template
+        // Inject Marker at the path declared by the template.
+        // Default CropOnMarkers on in the backend whenever a marker is supplied
+        // and the template did not explicitly disable it.
         if (payload.marker) {
             const content = await fetchIfNeeded(payload.marker);
+            if (templateObj && payload.disableCropOnMarkers !== true) {
+                if (!Array.isArray(templateObj.preProcessors)) templateObj.preProcessors = [];
+                const hasMarkerPp = templateObj.preProcessors.some((pp) => pp && pp.name === 'CropOnMarkers');
+                if (!hasMarkerPp) {
+                    templateObj.preProcessors.push(createDefaultCropOnMarkers());
+                    VFS.files.set('inputs/template.json', JSON.stringify(templateObj));
+                    logger.info('[OMR] Enabled default CropOnMarkers preprocessor for provided marker.');
+                }
+            }
             const rawRel = getTemplateOption(templateObj, 'CropOnMarkers', 'relativePath', 'omr_marker.jpg');
             const markerRel = normalizeInputRelPath(
                 Array.isArray(rawRel) ? (rawRel[0] || 'omr_marker.jpg') : rawRel
@@ -281,6 +296,147 @@ async function runJob(data) {
     }
 }
 
+async function runDetectMarkers(data) {
+    const { requestId, payload } = data;
+    try {
+        applyConfig(payload?.config || {});
+        await runtime.init(workerConfig);
+        if (!self.cv) throw new Error('OpenCV failed to load.');
+
+        VFS.files.clear();
+        VFS.dirs.clear();
+        ImageUtils.clear_cache();
+
+        const sheetName = payload?.imageName || 'sheet.jpg';
+        const markerName = payload?.markerName || 'omr_marker.jpg';
+        const lazyDecode = !workerCapabilities().offscreenCanvas;
+
+        VFS.files.set(`inputs/${markerName}`, await fetchIfNeeded(payload.marker));
+        VFS.files.set(`inputs/${sheetName}`, lazyDecode ? { lazyImage: true } : await fetchIfNeeded(payload.image));
+
+        if (lazyDecode) {
+            const decoded = await requestDecode(requestId, sheetName);
+            VFS.files.set(`inputs/${sheetName}`, { rawGray: decoded.rawGray });
+        }
+
+        const tuningConfig = structuredClone(CONFIG_DEFAULTS);
+        const markerOpts = {
+            relativePath: markerName,
+            ...(payload?.options || {}),
+        };
+
+        const detection = await MatScope.runAsync(async (scope) => {
+            const rawImg = scope.track(await ImageUtils.get_image_by_name(`inputs/${sheetName}`, {
+                maxDim: tuningConfig.dimensions.max_decode_dimension,
+            }));
+            if (!rawImg || rawImg.isDeleted()) {
+                throw new Error('Could not decode sheet image for marker detection.');
+            }
+
+            const { boxW, boxH } = ImageUtils.compute_processing_box(
+                tuningConfig,
+                payload?.pageDimensions ? { page_dimensions: payload.pageDimensions } : null
+            );
+            const fit = ImageUtils.fit_dimensions(rawImg.cols, rawImg.rows, boxW, boxH);
+            const workImg = scope.track(ImageUtils.resize_util(rawImg, fit.width, fit.height));
+            const gray = workImg.channels() === 1 ? workImg : scope.track(ImageUtils.to_gray(workImg));
+
+            const mockOps = {
+                tuning_config: tuningConfig,
+                processing_dimensions: { width: gray.cols, height: gray.rows },
+            };
+            const processor = new CropOnMarkers(markerOpts, null, mockOps);
+            try {
+                const res = await processor.detectMarkers(gray, {
+                    includeWarped: Boolean(payload?.includeWarped),
+                });
+                let warpedImage = null;
+                if (res.warpedMat) {
+                    scope.track(res.warpedMat);
+                    warpedImage = await ImageUtils.matToBlob(res.warpedMat, { maxWidth: 1640 });
+                }
+                const { warpedMat: _unused, ...clean } = res;
+                return { ...clean, warpedImage };
+            } finally {
+                processor.dispose();
+            }
+        });
+
+        self.postMessage({
+            type: 'DETECT_MARKERS_DONE',
+            requestId,
+            payload: detection,
+        });
+    } catch (error) {
+        self.postMessage({
+            type: 'ERROR',
+            requestId,
+            payload: { message: error?.message || String(error) },
+        });
+    }
+}
+
+async function runWarpQuad(data) {
+    const { requestId, payload } = data;
+    try {
+        applyConfig(payload?.config || {});
+        await runtime.init(workerConfig);
+        if (!self.cv) throw new Error('OpenCV failed to load.');
+
+        VFS.files.clear();
+        VFS.dirs.clear();
+        ImageUtils.clear_cache();
+
+        const sheetName = payload?.imageName || 'sheet.jpg';
+        const lazyDecode = !workerCapabilities().offscreenCanvas;
+        VFS.files.set(`inputs/${sheetName}`, lazyDecode ? { lazyImage: true } : await fetchIfNeeded(payload.image));
+
+        if (lazyDecode) {
+            const decoded = await requestDecode(requestId, sheetName);
+            VFS.files.set(`inputs/${sheetName}`, { rawGray: decoded.rawGray });
+        }
+
+        const corners = payload?.corners;
+        if (!Array.isArray(corners) || corners.length !== 4) {
+            throw new Error('warpToQuad requires 4 corner points [TL, TR, BL, BR].');
+        }
+
+        const tuningConfig = structuredClone(CONFIG_DEFAULTS);
+        const result = await MatScope.runAsync(async (scope) => {
+            const rawImg = scope.track(await ImageUtils.get_image_by_name(`inputs/${sheetName}`, {
+                maxDim: tuningConfig.dimensions.max_decode_dimension,
+            }));
+            if (!rawImg || rawImg.isDeleted()) {
+                throw new Error('Could not decode sheet image for cropping.');
+            }
+            const pts = corners.map((c) => ({
+                x: Number(c.normCx) * rawImg.cols,
+                y: Number(c.normCy) * rawImg.rows,
+            }));
+            const warped = scope.track(ImageUtils.four_point_transform(rawImg, pts));
+            if (!warped || warped.empty()) {
+                throw new Error('Marker boundary quad is degenerate; adjust the 4 corners before cropping.');
+            }
+            const width = warped.cols;
+            const height = warped.rows;
+            const warpedImage = await ImageUtils.matToBlob(warped, { maxWidth: 2400 });
+            return { warpedImage, width, height };
+        });
+
+        self.postMessage({
+            type: 'WARP_QUAD_DONE',
+            requestId,
+            payload: result,
+        });
+    } catch (error) {
+        self.postMessage({
+            type: 'ERROR',
+            requestId,
+            payload: { message: error?.message || String(error) },
+        });
+    }
+}
+
 // Serialize jobs so concurrent process() calls never share VFS state.
 let jobChain = Promise.resolve();
 
@@ -317,6 +473,15 @@ self.onmessage = (e) => {
                 requestId: data.requestId,
                 payload: { message: err?.message || String(err) }
             }));
+        return;
+    }
+
+    if (data.command === 'DETECT_MARKERS') {
+        jobChain = jobChain.then(() => runDetectMarkers(data)).catch(() => {});
+        return;
+    }
+    if (data.command === 'WARP_QUAD') {
+        jobChain = jobChain.then(() => runWarpQuad(data)).catch(() => {});
         return;
     }
 

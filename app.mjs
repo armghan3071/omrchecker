@@ -148,6 +148,11 @@ export class OMRChecker {
                 this._pending.delete(requestId);
                 pending.cleanup?.();
                 pending.resolve(true);
+            } else if (type === 'DETECT_MARKERS_DONE' || type === 'WARP_QUAD_DONE') {
+                this._pending.delete(requestId);
+                this._jobFiles.delete(requestId);
+                pending.cleanup?.();
+                pending.resolve(payload);
             } else if (type === 'PROGRESS') {
                 // P4.5: per-sheet streaming, resolved promise stays pending.
                 // The chain keeps progress order even when raw previews need
@@ -274,6 +279,7 @@ export class OMRChecker {
             // P6.1: a per-run tuningConfig here overrides `new OMRChecker({ tuningConfig })`.
             tuningConfig = null,
             quality = null,
+            disableCropOnMarkers = false,
             onProgress = null,
             signal = null
         } = options;
@@ -334,12 +340,88 @@ export class OMRChecker {
                         answerKeyImage,
                         tuningConfig,
                         quality,
+                        disableCropOnMarkers,
                         config: this.config
                     }
                 });
             } catch (err) {
                 cleanup();
                 this._pending.delete(requestId);
+                reject(err);
+            }
+        });
+    }
+
+    /**
+     * Detect 4 corner OMR fiducial markers and their boundary quad on a sheet image.
+     */
+    async detectMarkers(image, marker, { options = {}, includeWarped = false, pageDimensions = null } = {}) {
+        this.init();
+        const requestId = `omr-markers-${++this._reqCounter}`;
+        const imageName = image?.name || 'sheet.jpg';
+        const markerName = marker?.name || 'omr_marker.jpg';
+        this._jobFiles.set(requestId, new Map([[imageName, image]]));
+
+        return new Promise((resolve, reject) => {
+            this._pending.set(requestId, {
+                resolve,
+                reject,
+                onProgress: null,
+                cleanup: () => {}
+            });
+            try {
+                this.worker.postMessage({
+                    command: 'DETECT_MARKERS',
+                    requestId,
+                    payload: {
+                        image,
+                        imageName,
+                        marker,
+                        markerName,
+                        options,
+                        includeWarped,
+                        pageDimensions,
+                        config: this.config,
+                    }
+                });
+            } catch (err) {
+                this._pending.delete(requestId);
+                this._jobFiles.delete(requestId);
+                reject(err);
+            }
+        });
+    }
+
+    /**
+     * Perspective-crop a sheet image to 4 normalized [TL, TR, BL, BR] marker corners.
+     */
+    async warpToQuad(image, corners) {
+        this.init();
+        const requestId = `omr-warp-${++this._reqCounter}`;
+        const imageName = image?.name || 'sheet.jpg';
+        this._jobFiles.set(requestId, new Map([[imageName, image]]));
+
+        return new Promise((resolve, reject) => {
+            this._pending.set(requestId, {
+                resolve,
+                reject,
+                onProgress: null,
+                cleanup: () => {}
+            });
+            try {
+                this.worker.postMessage({
+                    command: 'WARP_QUAD',
+                    requestId,
+                    payload: {
+                        image,
+                        imageName,
+                        corners,
+                        config: this.config,
+                    }
+                });
+            } catch (err) {
+                this._pending.delete(requestId);
+                this._jobFiles.delete(requestId);
                 reject(err);
             }
         });

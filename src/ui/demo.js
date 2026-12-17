@@ -18,6 +18,8 @@ import {
     describeQuality,
     ShutterStabilityTrigger
 } from '../capture/qualityGates.js';
+import { createTemplateEditor } from '../editor/templateEditor.js';
+import { createDefaultCropOnMarkers, DEFAULT_CROP_ON_MARKERS_OPTIONS } from '../defaults/template.js';
 
 const PREVIEW_CANVAS = { width: 320, height: 240 };
 
@@ -25,7 +27,7 @@ const PREVIEW_CANVAS = { width: 320, height: 240 };
 const SAMPLE_TEMPLATE = {
     pageDimensions: [1640, 2332],
     bubbleDimensions: [32, 32],
-    preProcessors: [],
+    preProcessors: [createDefaultCropOnMarkers()],
     fieldBlocks: {
         MCQ: {
             origin: [300, 300],
@@ -41,6 +43,13 @@ const SAMPLE_TEMPLATE = {
 const $ = (id) => document.getElementById(id);
 
 const els = {
+    appMain: $('appMain'),
+    navGrader: $('navGrader'),
+    navCreator: $('navCreator'),
+    graderView: $('graderView'),
+    creatorView: $('creatorView'),
+    templateEditorRoot: $('templateEditorRoot'),
+    openCreatorBtn: $('openCreatorBtn'),
     status: $('status'),
     viewfinder: $('viewfinder'),
     video: $('cameraVideo'),
@@ -62,6 +71,15 @@ const els = {
     templateInput: $('templateInput'),
     templateName: $('templateName'),
     markerInput: $('markerInput'),
+    markerStatus: $('markerStatus'),
+    cropOnMarkersEnabled: $('cropOnMarkersEnabled'),
+    cmRatio: $('cmRatio'),
+    cmMinThr: $('cmMinThr'),
+    cmMaxVar: $('cmMaxVar'),
+    cmRangeMin: $('cmRangeMin'),
+    cmRangeMax: $('cmRangeMax'),
+    cmSteps: $('cmSteps'),
+    cmErode: $('cmErode'),
     evaluationInput: $('evaluationInput'),
     autoAlign: $('autoAlign'),
     setLayout: $('setLayout'),
@@ -77,6 +95,8 @@ const els = {
 const state = {
     template: null,
     templateLabel: '',
+    editor: null,
+    editorMarker: null,
     captures: [],
     engine: null,
     enginePromise: null,
@@ -161,7 +181,12 @@ function inputFiles(input) {
 }
 
 function allPhotos() {
-    return [...state.captures, ...inputFiles(els.cameraInput), ...inputFiles(els.filesInput), ...inputFiles(els.folderInput)];
+    return [
+        ...state.captures.map((c) => c.file),
+        ...inputFiles(els.cameraInput),
+        ...inputFiles(els.filesInput),
+        ...inputFiles(els.folderInput)
+    ];
 }
 
 function renderThumbs() {
@@ -318,11 +343,51 @@ async function capturePhoto() {
 // ---------------------------------------------------------------------------
 // Template / evaluation inputs
 // ---------------------------------------------------------------------------
+function syncCropOnMarkersUi(template) {
+    const pp = Array.isArray(template?.preProcessors)
+        ? template.preProcessors.find((p) => p && p.name === 'CropOnMarkers')
+        : null;
+    if (els.cropOnMarkersEnabled) {
+        els.cropOnMarkersEnabled.checked = pp ? true : els.cropOnMarkersEnabled.checked;
+    }
+    const opts = { ...DEFAULT_CROP_ON_MARKERS_OPTIONS, ...(pp?.options || {}) };
+    if (els.cmRatio) els.cmRatio.value = String(opts.sheetToMarkerWidthRatio ?? 17);
+    if (els.cmMinThr) els.cmMinThr.value = String(opts.min_matching_threshold ?? 0.3);
+    if (els.cmMaxVar) els.cmMaxVar.value = String(opts.max_matching_variation ?? 0.41);
+    const range = Array.isArray(opts.marker_rescale_range) ? opts.marker_rescale_range : [20, 140];
+    if (els.cmRangeMin) els.cmRangeMin.value = String(range[0] ?? 20);
+    if (els.cmRangeMax) els.cmRangeMax.value = String(range[1] ?? 140);
+    if (els.cmSteps) els.cmSteps.value = String(opts.marker_rescale_steps ?? 10);
+    if (els.cmErode) els.cmErode.checked = opts.apply_erode_subtract !== false;
+}
+
+function readCropOnMarkersOptions(markerFile) {
+    return {
+        relativePath: markerFile?.name || DEFAULT_CROP_ON_MARKERS_OPTIONS.relativePath,
+        sheetToMarkerWidthRatio: Number(els.cmRatio?.value) || 17,
+        min_matching_threshold: Number(els.cmMinThr?.value ?? 0.3),
+        max_matching_variation: Number(els.cmMaxVar?.value ?? 0.41),
+        marker_rescale_range: [
+            Number(els.cmRangeMin?.value ?? 20),
+            Number(els.cmRangeMax?.value ?? 140),
+        ],
+        marker_rescale_steps: Number(els.cmSteps?.value ?? 10),
+        apply_erode_subtract: els.cmErode ? els.cmErode.checked : true,
+    };
+}
+
+function updateMarkerStatus() {
+    if (!els.markerStatus) return;
+    const f = els.markerInput.files?.[0] || state.editorMarker;
+    els.markerStatus.textContent = f ? `Active marker: ${f.name}` : 'No marker selected';
+}
+
 function setTemplate(template, label) {
     state.template = template;
     state.templateLabel = label;
     els.templateName.textContent = label;
     if (state.camera) state.camera.template = template;
+    syncCropOnMarkersUi(template);
     updateGuide();
 }
 
@@ -465,7 +530,37 @@ async function run() {
         }
     }
 
-    const marker = els.markerInput.files?.[0] || null;
+    const marker = els.markerInput.files?.[0] || state.editorMarker || null;
+    const cropMarkersOn = els.cropOnMarkersEnabled ? els.cropOnMarkersEnabled.checked : true;
+
+    // Build effective template with live CropOnMarkers toggle & options from Grade Sheets
+    const effectiveTemplate = structuredClone(state.template);
+    effectiveTemplate.preProcessors = Array.isArray(effectiveTemplate.preProcessors)
+        ? effectiveTemplate.preProcessors.slice()
+        : [];
+
+    if (cropMarkersOn && marker) {
+        const cmOpts = readCropOnMarkersOptions(marker);
+        const existingIdx = effectiveTemplate.preProcessors.findIndex((p) => p && p.name === 'CropOnMarkers');
+        if (existingIdx !== -1) {
+            effectiveTemplate.preProcessors[existingIdx] = {
+                name: 'CropOnMarkers',
+                options: { ...effectiveTemplate.preProcessors[existingIdx].options, ...cmOpts }
+            };
+        } else {
+            effectiveTemplate.preProcessors.push({ name: 'CropOnMarkers', options: cmOpts });
+        }
+    } else if (!cropMarkersOn) {
+        effectiveTemplate.preProcessors = effectiveTemplate.preProcessors.filter((p) => p?.name !== 'CropOnMarkers');
+    } else if (cropMarkersOn && !marker) {
+        // No marker file provided yet -> remove CropOnMarkers for this run so grading doesn't fail on missing file
+        const hadMarkerPp = effectiveTemplate.preProcessors.some((p) => p?.name === 'CropOnMarkers');
+        if (hadMarkerPp) {
+            logLine('WARNING', 'Crop on Markers is enabled but no marker image is selected; running without marker crop.');
+            effectiveTemplate.preProcessors = effectiveTemplate.preProcessors.filter((p) => p?.name !== 'CropOnMarkers');
+        }
+    }
+
     const tuningConfig = els.autoAlign.checked
         ? { alignment_params: { auto_align: true } }
         : null;
@@ -482,10 +577,11 @@ async function run() {
     setProgress(0, total, `0 of ${total}`);
 
     try {
-        const results = await engine.process(photos, state.template, marker, {
+        const results = await engine.process(photos, effectiveTemplate, marker, {
             evaluation: evaluation || undefined,
             tuningConfig: tuningConfig || undefined,
             setLayout: els.setLayout.checked,
+            disableCropOnMarkers: !cropMarkersOn,
             signal: state.abort.signal,
             onProgress: ({ completed, total: count, result }) => {
                 setProgress(completed, count);
@@ -549,6 +645,70 @@ function wire() {
         els.folderInput.value = '';
         clearCaptures();
     });
+
+    // Workspace switcher (Grade Sheets | Template Creator)
+    function ensureEditor() {
+        if (!state.editor && els.templateEditorRoot) {
+            state.editor = createTemplateEditor(els.templateEditorRoot, {
+                getEngine,
+                onLog: logLine,
+                onApplyToScanner: (exportedTemplate, markerBlob) => {
+                    const count = Object.keys(exportedTemplate.fieldBlocks || {}).length;
+                    setTemplate(exportedTemplate, `Visual template (${count} block${count === 1 ? '' : 's'})`);
+                    if (markerBlob) {
+                        state.editorMarker = markerBlob;
+                        updateMarkerStatus();
+                    }
+                    switchWorkspace('grader');
+                    logLine('INFO', `Applied visual template (${count} blocks) to scanner.`);
+                }
+            });
+        }
+        return state.editor;
+    }
+
+    function switchWorkspace(mode) {
+        const isCreator = mode === 'creator';
+        els.graderView?.classList.toggle('hidden', isCreator);
+        els.creatorView?.classList.toggle('hidden', !isCreator);
+        els.appMain?.classList.toggle('wide', isCreator);
+
+        if (els.navGrader && els.navCreator) {
+            if (isCreator) {
+                els.navGrader.removeAttribute('aria-current');
+                els.navCreator.setAttribute('aria-current', 'page');
+            } else {
+                els.navCreator.removeAttribute('aria-current');
+                els.navGrader.setAttribute('aria-current', 'page');
+            }
+        }
+
+        if (isCreator) {
+            if (state.camera?.active) stopCamera();
+            const ed = ensureEditor();
+            requestAnimationFrame(() => ed?.fitToView());
+        }
+    }
+
+    els.navGrader?.addEventListener('click', () => switchWorkspace('grader'));
+    els.navCreator?.addEventListener('click', () => switchWorkspace('creator'));
+    els.openCreatorBtn?.addEventListener('click', async () => {
+        switchWorkspace('creator');
+        const ed = ensureEditor();
+        if (!ed) return;
+        if (state.template) {
+            await ed.loadTemplateObject(state.template, state.templateLabel || 'template.json');
+        }
+        const marker = els.markerInput.files?.[0] || state.editorMarker;
+        if (marker) ed.setMarkerFile(marker);
+        const photos = allPhotos();
+        if (photos.length > 0) {
+            await ed.loadImageFile(photos[0]);
+        }
+    });
+
+    els.markerInput.addEventListener('change', updateMarkerStatus);
+    updateMarkerStatus();
 
     els.useSample.addEventListener('click', () => {
         setTemplate(structuredClone(SAMPLE_TEMPLATE), 'Sample template (10 questions)');

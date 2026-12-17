@@ -9,7 +9,7 @@
 import logger from '../logger.js';
 import { FIELD_TYPES } from '../constants.js';
 import { PROCESSOR_MANAGER } from '../processors/manager.js';
-import { parse_float_or_fraction } from './parsing.js';
+import { parse_fields, parse_float_or_fraction } from './parsing.js';
 
 const KNOWN_PROCESSORS = new Set([
     'CropOnMarkers',
@@ -131,14 +131,19 @@ function checkPreProcessors(json, path) {
  * blank before. Recompute the block extent the same way FieldBlock does.
  */
 function checkBlockBounds(blockName, block, json, pageW, pageH, path) {
-    if (!Array.isArray(block.bubbleValues) || !Array.isArray(block.fieldLabels)) return;
+    if (!Array.isArray(block.fieldLabels)) return;
+    const typeDef = (block.fieldType && FIELD_TYPES[block.fieldType]) || null;
+    const bubbleValues = block.bubbleValues ?? typeDef?.bubbleValues;
+    if (!Array.isArray(bubbleValues) || bubbleValues.length === 0) return;
 
-    const rowCount = block.fieldLabels.length;
-    const bubbleCount = block.bubbleValues.length;
+    const parsedLabels = parse_fields(`fieldBlocks.${blockName}`, block.fieldLabels);
+    const rowCount = parsedLabels.length;
+    const bubbleCount = bubbleValues.length;
     const labelsGap = Number(block.labelsGap) || 0;
     const bubblesGap = Number(block.bubblesGap) || 0;
-    const isVert = block.direction !== 'horizontal';
-    const [boxW, boxH] = json.bubbleDimensions ?? DEFAULT_BUBBLE_DIMENSIONS;
+    const effectiveDir = block.direction ?? typeDef?.direction ?? 'vertical';
+    const isVert = effectiveDir !== 'horizontal';
+    const [boxW, boxH] = block.bubbleDimensions ?? json.bubbleDimensions ?? DEFAULT_BUBBLE_DIMENSIONS;
 
     const h = isVert ? 1 : 0;
     const v = isVert ? 0 : 1;

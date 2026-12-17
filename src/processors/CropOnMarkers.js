@@ -30,11 +30,12 @@ export class CropOnMarkers extends ImagePreprocessor {
         this.relativePath = this.relativePaths[0];
         this.minMatchingThreshold = markerOps.min_matching_threshold ?? 0.3;
         this.maxMatchingVariation = markerOps.max_matching_variation ?? 0.41;
-        const range = markerOps.marker_rescale_range || [35, 100];
-        this.markerRescaleRange = [parseInt(range[0]), parseInt(range[1])];
+        const range = markerOps.marker_rescale_range || [20, 140];
+        this.markerRescaleRange = [parseFloat(range[0]), parseFloat(range[1])];
         this.markerRescaleSteps = parseInt(markerOps.marker_rescale_steps ?? 10);
         this.applyErodeSubtract = markerOps.apply_erode_subtract !== false;
         this.markerMat = null;
+        this._preparedSheetWidth = null;
     }
 
     exclude_files() { return [...this.relativePaths]; }
@@ -43,6 +44,7 @@ export class CropOnMarkers extends ImagePreprocessor {
     dispose() {
         if (this.markerMat && !this.markerMat.isDeleted()) this.markerMat.delete();
         this.markerMat = null;
+        this._preparedSheetWidth = null;
     }
 
     /** Resolve the marker path in the VFS without decoding it. */
@@ -67,8 +69,20 @@ export class CropOnMarkers extends ImagePreprocessor {
             || this.tuning_config.dimensions.processing_width;
     }
 
-    async ensureMarkerLoaded() {
-        if (this.markerMat && !this.markerMat.isDeleted()) return;
+    async ensureMarkerLoaded(sheetWidth = null) {
+        const targetSheetW = sheetWidth || this.getSheetWidth();
+        if (
+            this.markerMat
+            && !this.markerMat.isDeleted()
+            && this._preparedSheetWidth !== null
+            && Math.abs(this._preparedSheetWidth - targetSheetW) <= 2
+        ) {
+            return;
+        }
+        if (this.markerMat && !this.markerMat.isDeleted()) {
+            this.markerMat.delete();
+            this.markerMat = null;
+        }
 
         try {
             await MatScope.runAsync(async (scope) => {
@@ -84,10 +98,11 @@ export class CropOnMarkers extends ImagePreprocessor {
 
                 const markerOps = this.options;
 
-                if (markerOps.sheetToMarkerWidthRatio) {
-                    // Must match the sheet width used by apply_preprocessors,
-                    // otherwise the marker/sheet pixel scales diverge.
-                    const targetW = this.getSheetWidth() / parseInt(markerOps.sheetToMarkerWidthRatio);
+                const ratio = parseFloat(markerOps.sheetToMarkerWidthRatio);
+                if (Number.isFinite(ratio) && ratio > 0) {
+                    // Size against the actual sheet width entering apply_filter/detectMarkers
+                    // so CropPage crops and differing pageDimensions never skew marker scale.
+                    const targetW = Math.max(8, Math.round(targetSheetW / ratio));
                     const resized = scope.track(ImageUtils.resize_util(marker, targetW));
                     scope.release(marker);
                     marker = resized;
@@ -125,7 +140,8 @@ export class CropOnMarkers extends ImagePreprocessor {
                 }
 
                 this.markerMat = scope.keep(marker);
-                logger.info(`[CropOnMarkers] Marker prepared (${marker.cols}x${marker.rows})`);
+                this._preparedSheetWidth = targetSheetW;
+                logger.info(`[CropOnMarkers] Marker prepared (${marker.cols}x${marker.rows} for sheetW=${targetSheetW})`);
             });
         } catch (err) {
             logger.error(`[CropOnMarkers] Init Error: ${err.message}`);
@@ -134,7 +150,7 @@ export class CropOnMarkers extends ImagePreprocessor {
     }
 
     async apply_filter(image, filePath) {
-        await this.ensureMarkerLoaded();
+        await this.ensureMarkerLoaded(image?.cols);
         const config = this.tuning_config;
 
         return MatScope.run((scope) => {
@@ -183,11 +199,13 @@ export class CropOnMarkers extends ImagePreprocessor {
             const coarse = this.estimateScale(imageErodedSub);
             let refined = this.refineScale(imageErodedSub, coarse.bestScale, coarse.cornerBest);
 
-            if (refined.bestScale === null) {
-                // Unusual marker/sheet ratio: fall back to a full-resolution sweep
-                // rather than failing the sheet.
+            if (refined.bestScale === null || refined.allMaxT < this.minMatchingThreshold) {
+                // Unusual marker/sheet ratio or low coarse match: fall back to a
+                // full-resolution sweep rather than failing the sheet.
                 const full = this.getBestMatch(imageErodedSub);
-                refined = { bestScale: full.bestScale, allMaxT: full.allMaxT };
+                if (full.bestScale !== null && full.allMaxT > (refined.allMaxT || 0)) {
+                    refined = { bestScale: full.bestScale, allMaxT: full.allMaxT };
+                }
             }
             const bestScale = refined.bestScale;
             const allMaxT = refined.allMaxT;
@@ -277,6 +295,160 @@ export class CropOnMarkers extends ImagePreprocessor {
             }
 
             return scope.keep(warped);
+        });
+    }
+
+    /**
+     * Detect all 4 corner fiducial markers without mutating the input Mat.
+     * Returns normalized [0..1] and pixel boxes, center points, per-corner
+     * match scores, geometry validity, and an optional warped Mat.
+     */
+    async detectMarkers(image, { includeWarped = false } = {}) {
+        await this.ensureMarkerLoaded(image?.cols);
+
+        return MatScope.run((scope) => {
+            const grayInput = scope.track(ImageUtils.to_gray(image));
+            const blurredInput = scope.track(new cv.Mat());
+            cv.GaussianBlur(grayInput, blurredInput, new cv.Size(3, 3), 0);
+            scope.release(grayInput);
+
+            const normalizedInput = scope.track(ImageUtils.normalize_util(blurredInput));
+            scope.release(blurredInput);
+
+            let imageErodedSub;
+            if (this.applyErodeSubtract) {
+                const kernel = scope.track(cv.Mat.ones(EROSION_PARAMS.kernel_size[0], EROSION_PARAMS.kernel_size[1], cv.CV_8U));
+                const eroded = scope.track(new cv.Mat());
+                cv.erode(normalizedInput, eroded, kernel, new cv.Point(-1, -1), EROSION_PARAMS.iterations);
+
+                const subtracted = scope.track(new cv.Mat());
+                cv.subtract(normalizedInput, eroded, subtracted);
+
+                imageErodedSub = scope.track(new cv.Mat());
+                cv.normalize(subtracted, imageErodedSub, 0, 255, cv.NORM_MINMAX, -1);
+                scope.release(normalizedInput);
+            } else {
+                imageErodedSub = normalizedInput;
+            }
+
+            const h1 = imageErodedSub.rows;
+            const w1 = imageErodedSub.cols;
+            const midh = Math.floor(h1 / QUADRANT_DIVISION.height_factor);
+            const midw = Math.floor(w1 / QUADRANT_DIVISION.width_factor);
+
+            const coarse = this.estimateScale(imageErodedSub);
+            let refined = this.refineScale(imageErodedSub, coarse.bestScale, coarse.cornerBest);
+            if (refined.bestScale === null || refined.allMaxT < this.minMatchingThreshold) {
+                const full = this.getBestMatch(imageErodedSub);
+                if (full.bestScale !== null && full.allMaxT > (refined.allMaxT || 0)) {
+                    refined = { bestScale: full.bestScale, allMaxT: full.allMaxT };
+                }
+            }
+
+            const bestScale = refined.bestScale;
+            const allMaxT = refined.allMaxT;
+            if (bestScale === null) {
+                return {
+                    found: false,
+                    reason: 'Could not find a matching marker scale on this sheet.',
+                    imageSize: { width: w1, height: h1 },
+                    corners: [],
+                    validGeometry: false,
+                    warpedMat: null,
+                };
+            }
+
+            const optimalH = Math.max(4, Math.floor(this.markerMat.rows * bestScale));
+            const optimalMarker = scope.track(ImageUtils.resize_util_h(this.markerMat, optimalH));
+            const mw = optimalMarker.cols;
+            const mh = optimalMarker.rows;
+
+            const quadRects = [
+                new cv.Rect(0, 0, midw, midh), new cv.Rect(midw, 0, w1 - midw, midh),
+                new cv.Rect(0, midh, midw, h1 - midh), new cv.Rect(midw, midh, w1 - midw, h1 - midh)
+            ];
+            const cornerRects = [0, 1, 2, 3].map((k) => {
+                const c = this.cornerRect(k, w1, h1);
+                return new cv.Rect(c.x, c.y, c.w, c.h);
+            });
+            const labels = ['TL', 'TR', 'BL', 'BR'];
+            const corners = [];
+            const centres = [];
+            let allMatched = true;
+
+            for (let k = 0; k < 4; k++) {
+                let rect = cornerRects[k];
+                let region = scope.track(imageErodedSub.roi(rect));
+                let res = scope.track(new cv.Mat());
+
+                cv.matchTemplate(region, optimalMarker, res, cv.TM_CCOEFF_NORMED);
+                let minMax = cv.minMaxLoc(res);
+
+                if (minMax.maxVal < this.minMatchingThreshold) {
+                    scope.release(region);
+                    scope.release(res);
+                    rect = quadRects[k];
+                    region = scope.track(imageErodedSub.roi(rect));
+                    res = scope.track(new cv.Mat());
+                    cv.matchTemplate(region, optimalMarker, res, cv.TM_CCOEFF_NORMED);
+                    minMax = cv.minMaxLoc(res);
+                }
+
+                const maxT = minMax.maxVal;
+                const maxLoc = minMax.maxLoc;
+                const matched = maxT >= this.minMatchingThreshold
+                    && Math.abs(allMaxT - maxT) < this.maxMatchingVariation;
+                if (!matched) allMatched = false;
+
+                const sub = CropOnMarkers.subPixelPeak(res, maxLoc);
+                const px = maxLoc.x + rect.x + sub.dx;
+                const py = maxLoc.y + rect.y + sub.dy;
+                const cx = px + mw / 2;
+                const cy = py + mh / 2;
+
+                centres.push({ x: cx, y: cy });
+                corners.push({
+                    quadrant: labels[k],
+                    x: px,
+                    y: py,
+                    width: mw,
+                    height: mh,
+                    cx,
+                    cy,
+                    normX: px / w1,
+                    normY: py / h1,
+                    normW: mw / w1,
+                    normH: mh / h1,
+                    normCx: cx / w1,
+                    normCy: cy / h1,
+                    score: Number(maxT.toFixed(3)),
+                    matched,
+                });
+
+                scope.release(region);
+                scope.release(res);
+            }
+
+            const validGeometry = this.validateGeometry(centres, w1, h1);
+            let warpedMat = null;
+            if (includeWarped && validGeometry) {
+                const warped = scope.track(ImageUtils.four_point_transform(image, centres));
+                if (warped) warpedMat = scope.keep(warped);
+            }
+
+            return {
+                found: allMatched && validGeometry,
+                reason: !allMatched
+                    ? 'One or more corner markers scored below min_matching_threshold.'
+                    : (!validGeometry ? 'Detected corner markers form a distorted quad.' : null),
+                imageSize: { width: w1, height: h1 },
+                markerSize: { width: mw, height: mh },
+                bestScale: Number(bestScale.toFixed(3)),
+                detectedRatio: mw > 0 ? Math.max(1, Math.round(w1 / mw)) : null,
+                validGeometry,
+                corners,
+                warpedMat,
+            };
         });
     }
 
